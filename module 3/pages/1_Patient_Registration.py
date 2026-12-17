@@ -5,6 +5,18 @@ import re
 
 import pandas as pd
 import streamlit as st
+import sys
+
+# Shared look and feel (module 3/theme.py)
+_MODULE3_DIR = Path(__file__).resolve().parents[1]
+if str(_MODULE3_DIR) not in sys.path:
+    sys.path.insert(0, str(_MODULE3_DIR))
+
+try:
+    from theme import apply_theme
+except Exception:  # the page still works without the theme file
+    def apply_theme():
+        return None
 
 
 # ============================================================
@@ -164,6 +176,8 @@ st.markdown("""
 }
 </style>
 """, unsafe_allow_html=True)
+
+apply_theme()
 
 
 # ============================================================

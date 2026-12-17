@@ -1,0 +1,12 @@
+# MOVENTRA dashboard theme (used when run from the project root:
+#   python -m streamlit run "module 3/dashboard.py")
+[theme]
+base = "light"
+primaryColor = "#4338ca"
+backgroundColor = "#f5f7fb"
+secondaryBackgroundColor = "#eef0fb"
+textColor = "#1f2937"
+font = "sans serif"
+
+[browser]
+gatherUsageStats = false

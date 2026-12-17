@@ -1,0 +1,9 @@
+# Dashboard (module 3)
+streamlit>=1.30
+pandas
+altair
+
+# Game modules (module 1 and module 2)
+opencv-python
+mediapipe
+numpy

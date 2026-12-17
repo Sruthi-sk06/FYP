@@ -12,8 +12,15 @@ Not a clinical assessment.
 from pathlib import Path
 from datetime import date
 
+import altair as alt
 import pandas as pd
 import streamlit as st
+
+try:
+    from theme import apply_theme  # shared look and feel (module 3/theme.py)
+except Exception:  # the dashboard still works without the theme file
+    def apply_theme():
+        return None
 
 
 # ============================================================
@@ -143,6 +150,8 @@ st.markdown("""
 
 </style>
 """, unsafe_allow_html=True)
+
+apply_theme()
 
 
 # ============================================================
@@ -309,6 +318,323 @@ def patient_label(row):
     name = row["patient_name"] or "Unnamed Patient"
 
     return f'{row["patient_id"]} — {name}'
+
+
+# ============================================================
+# PROGRESS GRAPH HELPERS (Patient Feedback page)
+# ============================================================
+
+# Colour-blind-friendly palette; each game also has its own marker shape
+# so the graphs do not depend on colour alone.
+GAME_STYLE = {
+    "Balloon Reach": {"color": "#0072B2", "shape": "circle"},
+    "Follow the Path": {"color": "#D55E00", "shape": "square"},
+    "Object Sorting": {"color": "#009E73", "shape": "triangle-up"},
+}
+
+GAME_ACCURACY_FIELD = {
+    "Balloon Reach": "balloon_accuracy",
+    "Follow the Path": "path_accuracy",
+    "Object Sorting": "sorting_accuracy",
+}
+
+
+def build_progress_frame(rows):
+    """
+    One row per (session, game) where that game was actually played.
+    Sessions where a game has no recorded activity are left out, so
+    they appear as gaps instead of misleading zero values.
+    """
+
+    rows = rows.reset_index(drop=True)
+
+    # Session numbers are normally unique per patient. If they are not
+    # (for example mixed test data), fall back to the order recorded.
+    numbers_are_unique = rows["session_number"].is_unique
+
+    x_title = "Session number" if numbers_are_unique else "Session (order recorded)"
+
+    records = []
+
+    for position, (_, row) in enumerate(rows.iterrows(), start=1):
+
+        session_label = (
+            int(row["session_number"])
+            if numbers_are_unique
+            else position
+        )
+
+        for game_name, cfg in GAME_FIELDS.items():
+
+            if not game_was_played(row, game_name):
+                continue
+
+            records.append({
+                "session": session_label,
+                "date": row["session_date"] or "Not recorded",
+                "game": game_name,
+                "score": float(row[cfg["score"]]),
+                "accuracy": float(row[GAME_ACCURACY_FIELD[game_name]]),
+                "time_sec": float(row[cfg["time"]]),
+            })
+
+    return pd.DataFrame(records), x_title
+
+
+def progress_chart(df, y_field, y_title, x_title, games, height=280, domain=None):
+    """Line chart with markers (and value labels when there are few sessions)."""
+
+    color_scale = alt.Scale(
+        domain=list(games),
+        range=[GAME_STYLE[name]["color"] for name in games],
+    )
+
+    shape_scale = alt.Scale(
+        domain=list(games),
+        range=[GAME_STYLE[name]["shape"] for name in games],
+    )
+
+    y_scale = alt.Scale(domain=domain) if domain else alt.Scale(zero=True)
+
+    base = alt.Chart(df).encode(
+        x=alt.X(
+            "session:O",
+            title=x_title,
+            axis=alt.Axis(labelAngle=0),
+        ),
+        y=alt.Y(
+            f"{y_field}:Q",
+            title=y_title,
+            scale=y_scale,
+        ),
+        color=alt.Color(
+            "game:N",
+            scale=color_scale,
+            legend=(
+                alt.Legend(title="Game", orient="bottom")
+                if len(games) > 1
+                else None
+            ),
+        ),
+        tooltip=[
+            alt.Tooltip("game:N", title="Game"),
+            alt.Tooltip("session:O", title="Session"),
+            alt.Tooltip("date:N", title="Date"),
+            alt.Tooltip(f"{y_field}:Q", title=y_title, format=",.1f"),
+        ],
+    )
+
+    line = base.mark_line(strokeWidth=3)
+
+    points = base.mark_point(filled=True, size=110).encode(
+        shape=alt.Shape("game:N", scale=shape_scale, legend=None)
+    )
+
+    layers = [line, points]
+
+    # Value labels only for single-game graphs; with three overlapping
+    # lines they would hide each other (tooltips show every value).
+    if len(games) == 1 and df["session"].nunique() <= 12:
+        layers.append(
+            base.mark_text(dy=-14, fontSize=12, fontWeight="bold").encode(
+                text=alt.Text(f"{y_field}:Q", format=",.0f")
+            )
+        )
+
+    return (
+        alt.layer(*layers)
+        .properties(height=height)
+        .configure_axis(labelFontSize=12, titleFontSize=13)
+        .configure_legend(labelFontSize=12, titleFontSize=13)
+    )
+
+
+def change_text(first_value, last_value, unit=""):
+    """Plain description of the change between two recorded values."""
+
+    difference = last_value - first_value
+
+    if difference > 0:
+        return f"up by {fmt_num(difference, 1)}{unit}"
+
+    if difference < 0:
+        return f"down by {fmt_num(abs(difference), 1)}{unit}"
+
+    return "unchanged"
+
+
+def render_progress_graphs(rows):
+    """Patient-level graphs across all sessions and all three games."""
+
+    st.markdown("### Performance Across Sessions")
+
+    st.caption(
+        "Each point is one recorded session. Sessions where a game was "
+        "not played are left out rather than shown as zero."
+    )
+
+    frame, x_title = build_progress_frame(rows)
+
+    if frame.empty:
+        st.info("No game activity has been recorded for this patient yet.")
+        return
+
+    played_games = [
+        name for name in GAME_FIELDS
+        if (frame["game"] == name).any()
+    ]
+
+    if frame["session"].nunique() < 2:
+        st.info(
+            "Only one session is recorded so far. "
+            "Trends will appear after more sessions are saved."
+        )
+
+    tab_names = ["All Games"] + list(GAME_FIELDS)
+
+    tabs = st.tabs(tab_names)
+
+    # ---------------- ALL GAMES TAB ----------------
+
+    with tabs[0]:
+
+        st.markdown("#### Score by game")
+
+        st.caption(
+            "Games use different scoring scales, so each game has its own graph."
+        )
+
+        score_columns = st.columns(3)
+
+        for column, game_name in zip(score_columns, GAME_FIELDS):
+
+            with column:
+
+                st.markdown(f"**{game_name}**")
+
+                game_df = frame[frame["game"] == game_name]
+
+                if game_df.empty:
+                    st.info("Not played yet.")
+                else:
+                    st.altair_chart(
+                        progress_chart(
+                            game_df, "score", "Score", x_title,
+                            [game_name], height=240,
+                        ),
+                        use_container_width=True,
+                    )
+
+        st.markdown("#### Accuracy comparison (all games)")
+
+        st.altair_chart(
+            progress_chart(
+                frame, "accuracy", "Accuracy (%)", x_title,
+                played_games, height=300, domain=[0, 100],
+            ),
+            use_container_width=True,
+        )
+
+        st.markdown("#### Game summary")
+
+        summary = []
+
+        for game_name in played_games:
+
+            game_df = frame[frame["game"] == game_name]
+
+            summary.append({
+                "Game": game_name,
+                "Sessions played": len(game_df),
+                "Best score": game_df["score"].max(),
+                "Average score": round(game_df["score"].mean(), 1),
+                "Latest score": game_df["score"].iloc[-1],
+                "Latest accuracy (%)": round(game_df["accuracy"].iloc[-1], 1),
+                "Score change since first session": (
+                    game_df["score"].iloc[-1] - game_df["score"].iloc[0]
+                ),
+            })
+
+        st.dataframe(
+            pd.DataFrame(summary),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    # ---------------- ONE TAB PER GAME ----------------
+
+    for tab, game_name in zip(tabs[1:], GAME_FIELDS):
+
+        with tab:
+
+            game_df = frame[frame["game"] == game_name]
+
+            if game_df.empty:
+                st.info(f"No {game_name} activity has been recorded yet.")
+                continue
+
+            first = game_df.iloc[0]
+            last = game_df.iloc[-1]
+
+            m1, m2, m3, m4 = st.columns(4)
+
+            m1.metric("Sessions played", len(game_df))
+            m2.metric("Best score", fmt_num(game_df["score"].max(), 1))
+            m3.metric("Latest score", fmt_num(last["score"], 1))
+            m4.metric(
+                "Latest accuracy",
+                f"{fmt_num(last['accuracy'], 1)}%",
+            )
+
+            if len(game_df) >= 2:
+
+                st.markdown(
+                    f"""
+                    <div class="insight-card">
+                        <b>Change since first recorded session</b><br>
+                        Score {change_text(first["score"], last["score"])},
+                        accuracy {change_text(first["accuracy"], last["accuracy"], " percentage points")}.
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+
+            g1, g2, g3 = st.columns(3)
+
+            with g1:
+                st.markdown("**Score**")
+                st.altair_chart(
+                    progress_chart(
+                        game_df, "score", "Score", x_title,
+                        [game_name], height=250,
+                    ),
+                    use_container_width=True,
+                )
+
+            with g2:
+                st.markdown("**Accuracy**")
+                st.altair_chart(
+                    progress_chart(
+                        game_df, "accuracy", "Accuracy (%)", x_title,
+                        [game_name], height=250, domain=[0, 100],
+                    ),
+                    use_container_width=True,
+                )
+
+            with g3:
+                st.markdown("**Activity time**")
+                st.altair_chart(
+                    progress_chart(
+                        game_df, "time_sec", "Time (seconds)", x_title,
+                        [game_name], height=250,
+                    ),
+                    use_container_width=True,
+                )
+
+    st.caption(
+        "Graphs show saved software data only. They are not a clinical "
+        "assessment or treatment recommendation."
+    )
 
 
 # ============================================================
@@ -741,6 +1067,12 @@ elif page == "Patient Feedback":
             selected_id
         )
 
+        render_progress_graphs(rows)
+
+        st.divider()
+
+        st.markdown("### Review a Single Session")
+
         session_options = []
 
         for index, row in rows.iterrows():
@@ -764,7 +1096,7 @@ elif page == "Patient Feedback":
             "Select Session",
             session_options,
             format_func=lambda item: item[1],
-            key="feedback_session"
+            key=f"feedback_session_{selected_id}"
         )
 
         current = rows.loc[
@@ -820,7 +1152,7 @@ elif page == "Patient Feedback":
             selected_game = st.selectbox(
                 "Select Game",
                 available_games,
-                key="feedback_game"
+                key=f"feedback_game_{selected_id}_{selected_session[0]}"
             )
 
             cfg = GAME_FIELDS[selected_game]
@@ -1133,7 +1465,8 @@ elif page == "Add Session":
 
         path_distance = st.number_input(
             "Distance Moved",
-            min_value=0.0
+            min_value=0.0,
+            key="p_distance"
         )
 
         st.divider()
@@ -1185,7 +1518,8 @@ elif page == "Add Session":
 
         sorting_distance = s7.number_input(
             "Distance Moved",
-            min_value=0.0
+            min_value=0.0,
+            key="s_distance"
         )
 
         st.divider()
